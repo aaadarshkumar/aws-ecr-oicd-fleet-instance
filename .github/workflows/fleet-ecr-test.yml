@@ -1,5 +1,10 @@
 name: Build on ECR and Deploy on Fleet Server (TEST)
 
+# TEST COPY for GitHub Actions in the personal AWS account (031413363898, us-east-1).
+# Same flow as the Gitea workflow (access keys, build, push, SSH deploy, env-file commit),
+# but the GitHub runner itself plays the Fleet server: it SSHes into 127.0.0.1 and runs
+# local MySQL + Redis containers. Steps marked TEST ONLY do not exist in the real workflow.
+
 on:
   workflow_dispatch:
     inputs:
@@ -106,7 +111,8 @@ jobs:
 
       # ------------------------------------------------------------------ TEST ONLY
       # Makes this runner look like the real Fleet server:
-      # SSH into itself + repo at /home/fleet/release/app + the existing Fleet stack running.
+      # SSH into itself, repo at /home/fleet/release/app, local MySQL + Redis,
+      # and the gitignored state files (fleet.config, certificates/, data/).
       - name: Prepare runner as Fleet server (TEST ONLY)
         id: prep
         if: env.DEPLOY == 'true'
@@ -122,22 +128,54 @@ jobs:
           chmod 600 ~/.ssh/authorized_keys
           ssh -o StrictHostKeyChecking=no -i ~/.ssh/deploy_key "$(whoami)@127.0.0.1" 'echo "SSH to self OK"'
           echo "ssh_user=$(whoami)" >> "$GITHUB_OUTPUT"
-          {
-            echo "ssh_key<<EOF_KEY"
-            cat ~/.ssh/deploy_key
-            echo "EOF_KEY"
-          } >> "$GITHUB_OUTPUT"
+          { echo "ssh_key<<EOF_KEY"; cat ~/.ssh/deploy_key; echo "EOF_KEY"; } >> "$GITHUB_OUTPUT"
 
           # 2. Same folder layout as the real server
           sudo mkdir -p /home/fleet/release
           sudo chown -R "$(whoami)":"$(whoami)" /home/fleet
           git clone -q "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" \
             /home/fleet/release/app
+          APP=/home/fleet/release/app
+          STATE="$APP/$REGION_DIR"
 
-          # 3. Start the existing Fleet stack (MySQL, Redis, Fleet) so ecr-deploy.sh has something to replace
-          # TODO: replace with how you start the stack on the real server, e.g.:
-          #   cd /home/fleet/release/app && make up REGION=$REGION_DIR
-          echo "TODO: start the base Fleet stack here"
+          # 3. Local MySQL + Redis (external on the real server)
+          docker run -d --name test-mysql -p 3306:3306 \
+            -e MYSQL_ROOT_PASSWORD=toor -e MYSQL_DATABASE=fleet \
+            -e MYSQL_USER=fleet -e MYSQL_PASSWORD=fleet \
+            mysql:8.0
+          docker run -d --name test-redis -p 6379:6379 redis:7-alpine
+
+          echo "Waiting for MySQL..."
+          for i in $(seq 1 60); do
+            docker exec test-mysql mysql -ufleet -pfleet -e 'SELECT 1' fleet >/dev/null 2>&1 && break
+            sleep 2
+          done
+          docker exec test-mysql mysql -ufleet -pfleet -e 'SELECT 1' fleet >/dev/null
+          echo "MySQL is ready"
+
+          # The Fleet container reaches MySQL/Redis through the host's docker0 IP
+          HOST_IP=$(ip -4 -o addr show docker0 | awk '{print $4}' | cut -d/ -f1)
+          echo "MySQL/Redis reachable at $HOST_IP"
+
+          # 4. fleet.config from the template (test values only)
+          sed -e "s/CHANGE_ME_DB_HOST/$HOST_IP/" \
+              -e "s/CHANGE_ME_DB_NAME/fleet/" \
+              -e "s/CHANGE_ME_DB_USER/fleet/" \
+              -e "s/CHANGE_ME_DB_PASSWORD/fleet/" \
+              -e "s/CHANGE_ME_REDIS_HOST/$HOST_IP/" \
+              -e "s|CHANGE_ME_PRIVATE_KEY|$(openssl rand -base64 32)|" \
+              "$APP/fleet.config.template" > "$STATE/fleet.config"
+
+          # 5. certificates/ with the Windows MDM WSTEP files fleet.config points to (self-signed, test only)
+          mkdir -p "$STATE/certificates"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=fleet-test-wstep" \
+            -keyout "$STATE/certificates/fleet-mdm-win-wstep.key" \
+            -out "$STATE/certificates/fleet-mdm-win-wstep.crt" 2>/dev/null
+          chmod 644 "$STATE/certificates/"*
+
+          # 6. Data dirs; the container runs as the 'fleet' user, so make them writable
+          mkdir -p "$STATE/data/vulndb" "$STATE/data/logs"
+          chmod -R 777 "$STATE/data"
 
       # Short-lived (12 h) ECR token for the Fleet server to pull with. Masked in logs.
       - name: Get ECR login token
@@ -150,6 +188,7 @@ jobs:
 
       # tools/ecr-deploy.sh logs in with the token, pulls the image, logs out again (even on failure),
       # recreates the container under the same name and waits for /healthz.
+      # --migrate is TEST ONLY: the test DB starts empty. The real workflow does not pass it.
       - name: Deploy To Fleet Server (this runner, via SSH)
         if: env.DEPLOY == 'true'
         uses: appleboy/ssh-action@v1
@@ -164,7 +203,7 @@ jobs:
             set -euo pipefail
             cd /home/fleet/release/app
             git pull --ff-only --quiet origin master
-            FLEET_IMAGE="$IMAGE" tools/ecr-deploy.sh "$REGION_DIR"
+            FLEET_IMAGE="$IMAGE" tools/ecr-deploy.sh "$REGION_DIR" --migrate
 
       # Record the deployed image, so `make up` / tools/deploy.sh never start the old one again.
       - name: Save deployed image in the env file
@@ -178,9 +217,12 @@ jobs:
             commit -qam "Deploy $TAG to $TARGET [skip ci]"
           git push -q origin master
 
-      - name: Show running containers (TEST ONLY)
-        if: always() && env.DEPLOY == 'true'
-        run: docker ps -a
+      - name: Debug on failure (TEST ONLY)
+        if: failure() && env.DEPLOY == 'true'
+        run: |
+          docker ps -a
+          docker logs --tail 100 fleetindia || true
+          docker logs --tail 30 test-mysql || true
 
       - name: Logout from Amazon ECR
         if: always()

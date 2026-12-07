@@ -12,7 +12,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-region="${1:?usage: ecr-deploy.sh <fdm.rubico.dev|fdmus.rubico.dev> [--migrate]}"
+region="${1:?usage: ecr-deploy.sh <fdm.rubico.dev|fdmus.rubico.dev|fdm.root.co|fdmus.root.co> [--migrate]}"
 shift
 MIGRATE=false
 for arg in "$@"; do
@@ -22,9 +22,10 @@ for arg in "$@"; do
   esac
 done
 
+# fdm.root.co / fdmus.root.co are the folder names used in the GitHub test repo.
 case "$region" in
-  fdm.root.co)   envfile="$region/.env.india" ;;
-  fdmus.root.cp) envfile="$region/.env.us" ;;
+  fdm.rubico.dev|fdm.root.co)     envfile="$region/.env.india" ;;
+  fdmus.rubico.dev|fdmus.root.co) envfile="$region/.env.us" ;;
   *) echo "unknown region: $region" >&2; exit 2 ;;
 esac
 [ -f "$envfile" ] || { echo "missing $envfile" >&2; exit 1; }

@@ -4,15 +4,16 @@
 #   tools/deploy.sh fdmus.rubico.dev up -d
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-region="${1:?usage: deploy.sh <fdm.rubico.dev|fdmus.rubico.dev> <compose args...>}"
+region="${1:?usage: deploy.sh <fdm.rubico.dev|fdmus.rubico.dev|fdm.root.co|fdmus.root.co> <compose args...>}"
 shift
 [ -f "$ROOT/$region/docker-compose.region.yml" ] || { echo "unknown region: $region" >&2; exit 1; }
 
 # Each region has its own env file in its folder. It is passed with --env-file,
 # so Compose loads exactly this file (a stray .env is never read).
+# fdm.root.co / fdmus.root.co are the folder names used in the GitHub test repo.
 case "$region" in
-  fdm.rubico.dev)   envfile=.env.india ;;
-  fdmus.rubico.dev) envfile=.env.us ;;
+  fdm.rubico.dev|fdm.root.co)     envfile=.env.india ;;
+  fdmus.rubico.dev|fdmus.root.co) envfile=.env.us ;;
   *) echo "no env file mapped for region: $region" >&2; exit 1 ;;
 esac
 [ -f "$ROOT/$region/$envfile" ] || { echo "missing $region/$envfile" >&2; exit 1; }
