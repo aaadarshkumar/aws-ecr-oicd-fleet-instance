@@ -167,10 +167,13 @@ jobs:
               "$APP/fleet.config.template" > "$STATE/fleet.config"
 
           # 5. certificates/ with the Windows MDM WSTEP files fleet.config points to (self-signed, test only)
+          #    Fleet needs the key in PKCS#1 format ("BEGIN RSA PRIVATE KEY"), so -traditional.
           mkdir -p "$STATE/certificates"
-          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=fleet-test-wstep" \
-            -keyout "$STATE/certificates/fleet-mdm-win-wstep.key" \
-            -out "$STATE/certificates/fleet-mdm-win-wstep.crt" 2>/dev/null
+          openssl genrsa -traditional -out "$STATE/certificates/fleet-mdm-win-wstep.key" 2048 2>/dev/null
+          openssl req -x509 -new -days 1 -subj "/CN=fleet-test-wstep" \
+            -key "$STATE/certificates/fleet-mdm-win-wstep.key" \
+            -out "$STATE/certificates/fleet-mdm-win-wstep.crt"
+          head -1 "$STATE/certificates/fleet-mdm-win-wstep.key"   # expect: -----BEGIN RSA PRIVATE KEY-----
           chmod 644 "$STATE/certificates/"*
 
           # 6. Data dirs; the container runs as the 'fleet' user, so make them writable
