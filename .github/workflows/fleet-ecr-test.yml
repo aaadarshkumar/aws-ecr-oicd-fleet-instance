@@ -1,4 +1,4 @@
-name: Fleet ECR test (build + push only)
+name: Build on ECR and Deploy on Fleet Server (TEST)
 
 on:
   workflow_dispatch:
@@ -7,60 +7,69 @@ on:
         description: "Fleet git tag to build (e.g. fleet-v4.94.0)"
         required: true
         default: fleet-v4.94.0
-    push:
-      branches: [master]
-      paths: ["build/Dockerfile.arm64"]   # builds the Dockerfile's FLEET_TAG and deploys to India
+      deploy:
+        description: "Deploy to the Fleet server (this runner) after the build"
+        type: boolean
+        default: false
+      target:
+        description: "Which Fleet instance to deploy"
+        type: choice
+        options: [india, us]
+        default: india
+  push:
+    branches: [master]
+    paths: ["build/Dockerfile.arm64"]   # builds the Dockerfile's FLEET_TAG and deploys to India
+
 concurrency:
-  group: fleet-ecr-test
+  group: fleet-build-deploy
   cancel-in-progress: false
 
 permissions:
-  contents: read
-  id-token: write          # needed for OIDC (AWS login without keys)
+  contents: write                       # to commit the deployed image to the env file
 
 env:
-  AWS_REGION:  us-east-1
+  AWS_REGION: us-east-1
+  REGISTRY: 031413363898.dkr.ecr.us-east-1.amazonaws.com
   ECR_REPOSITORY: fleet
-  CACHE_REPOSITORY: fleet-cache
 
 jobs:
-  build:
-    runs-on: ubuntu-24.04-arm     # GitHub-hosted ARM64 runner
+  build-and-deploy:
+    runs-on: ubuntu-24.04-arm           # GitHub-hosted ARM64 runner
     timeout-minutes: 60
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: us-east-1
+      DEPLOY: ${{ github.event_name == 'push' || github.event.inputs.deploy == 'true' }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-      
-      - name: Debug OIDC claims
-        run: |
-          TOKEN=$(curl -s -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)
-          echo "$TOKEN" | cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null | jq '{sub, aud, iss}'
 
-      - name: Configure AWS credentials (OIDC)
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
-
-      - name: Check identity and set variables
+      - name: Set image tag
         env:
           INPUT_TAG: ${{ github.event.inputs.fleet_tag }}
+          TARGET: ${{ github.event.inputs.target || 'india' }}
         run: |
           set -euo pipefail
           [ "$(uname -m)" = "aarch64" ] || { echo "Not an ARM64 runner"; exit 1; }
 
-          aws sts get-caller-identity
-          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
-          REGISTRY="$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
-
-          FLEET_TAG="$INPUT_TAG"
+          FLEET_TAG="${INPUT_TAG:-$(sed -n 's/^ARG FLEET_TAG=//p' build/Dockerfile.arm64 | head -1)}"
           [[ "$FLEET_TAG" =~ ^fleet-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Bad fleet_tag: $FLEET_TAG"; exit 1; }
-          TAG="${FLEET_TAG#fleet-}-$(git rev-parse --short=7 HEAD)"   # e.g. v4.94.0-abc1234
+          TAG="${FLEET_TAG#fleet-}-$(git rev-parse --short=7 HEAD)"          # e.g. v4.94.0-abc1234
 
-          { echo "REGISTRY=$REGISTRY"; echo "FLEET_TAG=$FLEET_TAG"; echo "TAG=$TAG"; } >> "$GITHUB_ENV"
+          case "$TARGET" in
+            india) REGION_DIR=fdm.root.co;   ENV_FILE=fdm.root.co/.env.india ;;
+            us)    REGION_DIR=fdmus.root.co; ENV_FILE=fdmus.root.co/.env.us ;;
+            *)     echo "Bad target: $TARGET"; exit 1 ;;
+          esac
+
+          { echo "FLEET_TAG=$FLEET_TAG"; echo "TAG=$TAG"; echo "TARGET=$TARGET"
+            echo "REGION_DIR=$REGION_DIR"; echo "ENV_FILE=$ENV_FILE"; } >> "$GITHUB_ENV"
           echo "Image: $REGISTRY/$ECR_REPOSITORY:$TAG"
+
+      - name: Check AWS identity
+        run: aws sts get-caller-identity
 
       - name: Login to Amazon ECR
         run: aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
@@ -72,27 +81,106 @@ jobs:
             echo "$TAG is already in ECR, skipping build."
             exit 0
           fi
-          docker buildx create --name fleet-builder --driver docker-container --use
+          docker buildx inspect fleet-builder >/dev/null 2>&1 \
+            || docker buildx create --name fleet-builder --driver docker-container
           docker buildx build \
+            --builder fleet-builder \
             --platform linux/arm64 \
             --file build/Dockerfile.arm64 \
             --build-arg FLEET_TAG="$FLEET_TAG" \
             --tag "$REGISTRY/$ECR_REPOSITORY:$TAG" \
-            --cache-from "type=registry,ref=$REGISTRY/$CACHE_REPOSITORY:buildcache" \
-            --cache-to "type=registry,ref=$REGISTRY/$CACHE_REPOSITORY:buildcache,mode=max,image-manifest=true,oci-mediatypes=true" \
+            --cache-from "type=registry,ref=$REGISTRY/fleet-cache:buildcache" \
+            --cache-to "type=registry,ref=$REGISTRY/fleet-cache:buildcache,mode=max,image-manifest=true,oci-mediatypes=true" \
             --provenance=false --sbom=false \
             --push \
             build/
 
-      - name: Show image digest
+      - name: Get image digest
         run: |
           set -euo pipefail
           DIGEST=$(aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids imageTag="$TAG" \
                      --query 'imageDetails[0].imageDigest' --output text)
+          echo "IMAGE=$REGISTRY/$ECR_REPOSITORY@$DIGEST" >> "$GITHUB_ENV"
           echo "Built: $REGISTRY/$ECR_REPOSITORY:$TAG"
-          echo "Pin:   $REGISTRY/$ECR_REPOSITORY@$DIGEST"
-          echo "### Image pushed" >> "$GITHUB_STEP_SUMMARY"
-          echo "\`$REGISTRY/$ECR_REPOSITORY@$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Image: $REGISTRY/$ECR_REPOSITORY@$DIGEST"
+
+      # ------------------------------------------------------------------ TEST ONLY
+      # Makes this runner look like the real Fleet server:
+      # SSH into itself + repo at /home/fleet/release/app + the existing Fleet stack running.
+      - name: Prepare runner as Fleet server (TEST ONLY)
+        id: prep
+        if: env.DEPLOY == 'true'
+        run: |
+          set -euo pipefail
+
+          # 1. SSH into itself
+          sudo apt-get update -qq && sudo apt-get install -y -qq openssh-server
+          sudo systemctl start ssh
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          ssh-keygen -t ed25519 -N "" -f ~/.ssh/deploy_key -q
+          cat ~/.ssh/deploy_key.pub >> ~/.ssh/authorized_keys
+          chmod 600 ~/.ssh/authorized_keys
+          ssh -o StrictHostKeyChecking=no -i ~/.ssh/deploy_key "$(whoami)@127.0.0.1" 'echo "SSH to self OK"'
+          echo "ssh_user=$(whoami)" >> "$GITHUB_OUTPUT"
+          {
+            echo "ssh_key<<EOF_KEY"
+            cat ~/.ssh/deploy_key
+            echo "EOF_KEY"
+          } >> "$GITHUB_OUTPUT"
+
+          # 2. Same folder layout as the real server
+          sudo mkdir -p /home/fleet/release
+          sudo chown -R "$(whoami)":"$(whoami)" /home/fleet
+          git clone -q "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" \
+            /home/fleet/release/app
+
+          # 3. Start the existing Fleet stack (MySQL, Redis, Fleet) so ecr-deploy.sh has something to replace
+          # TODO: replace with how you start the stack on the real server, e.g.:
+          #   cd /home/fleet/release/app && make up REGION=$REGION_DIR
+          echo "TODO: start the base Fleet stack here"
+
+      # Short-lived (12 h) ECR token for the Fleet server to pull with. Masked in logs.
+      - name: Get ECR login token
+        id: ecr-token
+        if: env.DEPLOY == 'true'
+        run: |
+          ECR_TOKEN=$(aws ecr get-login-password --region "$AWS_REGION")
+          echo "::add-mask::$ECR_TOKEN"
+          echo "token=$ECR_TOKEN" >> "$GITHUB_OUTPUT"
+
+      # tools/ecr-deploy.sh logs in with the token, pulls the image, logs out again (even on failure),
+      # recreates the container under the same name and waits for /healthz.
+      - name: Deploy To Fleet Server (this runner, via SSH)
+        if: env.DEPLOY == 'true'
+        uses: appleboy/ssh-action@v1
+        env:
+          ECR_TOKEN: ${{ steps.ecr-token.outputs.token }}
+        with:
+          host: 127.0.0.1
+          username: ${{ steps.prep.outputs.ssh_user }}
+          key: ${{ steps.prep.outputs.ssh_key }}
+          envs: IMAGE,REGION_DIR,ECR_TOKEN
+          script: |
+            set -euo pipefail
+            cd /home/fleet/release/app
+            git pull --ff-only --quiet origin master
+            FLEET_IMAGE="$IMAGE" tools/ecr-deploy.sh "$REGION_DIR"
+
+      # Record the deployed image, so `make up` / tools/deploy.sh never start the old one again.
+      - name: Save deployed image in the env file
+        if: env.DEPLOY == 'true'
+        run: |
+          set -euo pipefail
+          git fetch -q origin master && git checkout -q -B master origin/master
+          sed -i "s|^FLEET_IMAGE=.*|FLEET_IMAGE=$IMAGE|" "$ENV_FILE"
+          git diff --quiet && { echo "$ENV_FILE already up to date"; exit 0; }
+          git -c user.name=fleet-deploy-bot -c user.email=fleet-deploy-bot@runner \
+            commit -qam "Deploy $TAG to $TARGET [skip ci]"
+          git push -q origin master
+
+      - name: Show running containers (TEST ONLY)
+        if: always() && env.DEPLOY == 'true'
+        run: docker ps -a
 
       - name: Logout from Amazon ECR
         if: always()
