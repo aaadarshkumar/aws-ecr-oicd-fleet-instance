@@ -1,0 +1,44 @@
+mysql:
+  address: CHANGE_ME_DB_HOST:3306
+  database: CHANGE_ME_DB_NAME
+  username: CHANGE_ME_DB_USER
+  password: CHANGE_ME_DB_PASSWORD
+  max_open_conns: 25
+  conn_max_lifetime: 50
+
+redis:
+  address: CHANGE_ME_REDIS_HOST:6379
+  connect_timeout: 10s
+  keep_alive: 30s
+  connect_retry_attempts: 2
+  max_idle_conns: 50
+  max_open_conns: 100
+  conn_max_lifetime: 30m
+  conn_wait_timeout: 1s
+  read_timeout: 5s
+  write_timeout: 5s
+
+server:
+  address: 0.0.0.0:9443
+  # TLS is terminated by the nginx reverse proxy in front, so Fleet serves plain HTTP
+  # on loopback (this is also why the healthcheck uses http://).
+  tls: false
+  # Encrypts secrets/MDM data stored in the database. Generate once
+  # (openssl rand -base64 32) and NEVER change it afterwards: it must be the same
+  # value the existing database was written with.
+  private_key: CHANGE_ME_PRIVATE_KEY
+  # Needed for Live Query to work behind the nginx reverse proxy.
+  websockets_allow_unsafe_origin: true
+  # Only if Fleet should terminate TLS itself instead of nginx:
+  #   tls: true
+  #   cert: /etc/fleet/certificates/CHANGE_ME.crt
+  #   key: /etc/fleet/certificates/CHANGE_ME.key
+
+#osquery:
+#  detail_update_interval: 59m
+#  min_software_last_opened_at_diff: 4h
+
+# Windows MDM enrollment identity. Files must exist in <state dir>/certificates/.
+mdm:
+  windows_wstep_identity_cert: /etc/fleet/certificates/fleet-mdm-win-wstep.crt
+  windows_wstep_identity_key: /etc/fleet/certificates/fleet-mdm-win-wstep.key

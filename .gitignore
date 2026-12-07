@@ -1,0 +1,41 @@
+# Fleet config (holds DB passwords, private_key) — only fleet.config.template is committed
+fleet.config
+fleet.config.tmp
+fleet.config.bak
+fleet.config.*.bak
+
+# Certificates, keys and runtime data
+certificates/
+data/
+*.pem
+*.key
+*.p12
+*.pfx
+kibana.yml
+
+
+# Local overrides and legacy env files (.env.india / .env.us ARE committed)
+.env
+.env.local
+.env.dead-*
+
+# Secrets — only API_TOKEN.example is committed
+/API_TOKEN
+backup.cnf
+
+# Backups and archives made during migration
+*.tgz
+*.tar.gz
+baseline/
+
+# Editor / OS noise
+.DS_Store
+.vscode/
+.idea/
+*.swp
+
+
+
+# Python bytecode cache
+__pycache__/
+*.pyc

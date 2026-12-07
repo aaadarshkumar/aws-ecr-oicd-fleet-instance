@@ -1,0 +1,6 @@
+services:
+  fleet:
+    environment:
+      FLEET_VULNERABILITIES_DISABLE_SCHEDULE: "true"
+    volumes:
+      - ${STATE_DIR}/data/logs:/logs

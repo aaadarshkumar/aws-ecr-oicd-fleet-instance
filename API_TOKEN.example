@@ -1,0 +1,4 @@
+# Copy to API_TOKEN, fill in, chmod 600. Never commit the real file.
+# Fleet API token (API-only user) for direct Fleet API calls on the server
+API_TOKEN_INDIA=CHANGE_THIS_TO_THE_REAL_VALUE
+API_TOKEN_US=CHANGE_THIS_TO_THE_REAL_VALUE

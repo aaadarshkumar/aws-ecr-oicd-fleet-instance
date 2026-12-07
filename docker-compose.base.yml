@@ -1,0 +1,41 @@
+services:
+  fleet:
+    image: ${FLEET_IMAGE:?set FLEET_IMAGE in the region env file}
+    container_name: ${CONTAINER_NAME:?set CONTAINER_NAME in the region env file}
+    restart: unless-stopped
+    mem_limit: ${MEM_LIMIT:?set MEM_LIMIT in the region env file}
+    memswap_limit: ${MEMSWAP_LIMIT:?set MEMSWAP_LIMIT in the region env file}
+
+    command:
+      - /usr/bin/fleet
+      - serve
+      - -c
+      - /etc/fleet/fleet.config
+
+    # Non-secret only — this block is visible via `docker inspect`.
+    environment:
+      FLEET_OSQUERY_STATUS_LOG_PLUGIN: filesystem
+      FLEET_OSQUERY_RESULT_LOG_PLUGIN: filesystem
+      FLEET_FILESYSTEM_STATUS_LOG_FILE: /logs/osqueryd.status.log
+      FLEET_FILESYSTEM_RESULT_LOG_FILE: /logs/osqueryd.results.log
+
+    # Loopback only — a reverse proxy in front handles the public hostname.
+    ports:
+      - "127.0.0.1:${HOST_PORT:?set HOST_PORT in the region env file}:9443"
+
+    volumes:
+      - ${STATE_DIR:?STATE_DIR is set by tools/deploy.sh}/fleet.config:/etc/fleet/fleet.config:ro
+      - ${STATE_DIR}/certificates:/etc/fleet/certificates:ro
+
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9443/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"

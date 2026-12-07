@@ -1,0 +1,173 @@
+- name: macOS - Antivirus (XProtect/MRT) up to date
+  platform: darwin
+  description: Checks that XProtect and MRT bundle versions meet minimum thresholds.
+  resolution: Trigger a software update to refresh XProtect/MRT definitions (softwareupdate --background).
+  query: |
+    SELECT score FROM (
+      SELECT case when COUNT(*) = 2 then 1 ELSE 0 END AS score
+      FROM plist
+      WHERE (key = 'CFBundleShortVersionString' AND path = '/Library/Apple/System/Library/CoreServices/XProtect.bundle/Contents/Info.plist' AND value>=2162)
+         OR (key = 'CFBundleShortVersionString' AND path = '/Library/Apple/System/Library/CoreServices/MRT.app/Contents/Info.plist' and value>=1.93)
+    ) WHERE score == 1;
+
+- name: macOS - Automatic macOS update installation enabled
+  platform: darwin
+  description: Checks the AutomaticallyInstallMacOSUpdates managed policy.
+  resolution: Push a configuration profile enabling automatic macOS update installation.
+  query: |
+    SELECT 1 FROM managed_policies WHERE domain='com.apple.SoftwareUpdate' AND name='AutomaticallyInstallMacOSUpdates' AND value=1 LIMIT 1;
+
+- name: macOS - Automatic security and data file updates enabled
+  platform: darwin
+  description: Checks the CriticalUpdateInstall managed policy.
+  resolution: Push a configuration profile enabling automatic critical/security update installation.
+  query: |
+    SELECT 1 FROM managed_policies WHERE domain='com.apple.SoftwareUpdate' AND name='CriticalUpdateInstall' AND value=1 LIMIT 1;
+
+- name: macOS - Automatic update check enabled
+  platform: darwin
+  description: Checks the AutomaticCheckEnabled managed policy.
+  resolution: Push a configuration profile enabling automatic update checks.
+  query: |
+    SELECT 1 FROM managed_policies WHERE domain='com.apple.SoftwareUpdate' AND name='AutomaticCheckEnabled' AND value=1 LIMIT 1;
+
+- name: macOS - Content caching disabled
+  platform: darwin
+  description: Checks the allowContentCaching managed policy is set to 0.
+  resolution: Push a configuration profile disabling content caching (allowContentCaching = false).
+  query: |
+    SELECT 1 FROM managed_policies WHERE domain='com.apple.applicationaccess' AND name='allowContentCaching' AND value='0' LIMIT 1;
+
+- name: macOS - Find My Mac enabled
+  platform: darwin
+  description: Checks the FMM NVRAM token or the FindMyMac preference for enablement.
+  resolution: Enable Find My in System Settings > Apple ID > Find My, or via configuration profile.
+  query: |
+    SELECT 1 WHERE
+      EXISTS (
+        SELECT 1 FROM nvram
+        WHERE name = 'fmm-mobileme-token-FMM' AND value != ''
+      )
+      OR EXISTS (
+        SELECT 1 FROM plist
+        WHERE path = '/Library/Preferences/com.apple.FindMyMac.plist'
+          AND key = 'FMMEnabled'
+          AND value IN ('1','true')
+      );
+
+- name: macOS - Application firewall enabled
+  platform: darwin
+  description: Checks the global state of the macOS application firewall via alf.
+  resolution: Enable the firewall in System Settings > Network > Firewall.
+  query: |
+    SELECT
+      CASE
+        WHEN global_state >= 1 THEN 1
+        ELSE 0
+      END AS firewall_enabled
+    FROM alf;
+
+- name: macOS - Firewall logging enabled
+  platform: darwin
+  description: Checks the EnableLogging managed policy for the firewall.
+  resolution: Push a configuration profile enabling firewall logging.
+  query: |
+    SELECT 1 FROM managed_policies WHERE domain='com.apple.security.firewall' AND name='EnableLogging' AND value='1' LIMIT 1;
+
+- name: macOS - FileVault full disk encryption enabled
+  platform: darwin
+  description: Checks FileVault status, scoped to the enrolled user (user_uuid) to avoid false passes.
+  resolution: Enable FileVault in System Settings > Privacy & Security > FileVault.
+  query: |
+    SELECT 1 FROM disk_encryption WHERE user_uuid IS NOT "" AND filevault_status = 'on' LIMIT 1;
+
+- name: macOS - Gatekeeper enabled
+  platform: darwin
+  description: Checks that Gatekeeper assessments are enabled.
+  resolution: Enable Gatekeeper (sudo spctl --master-enable) or via configuration profile.
+  query: |
+    SELECT 1 FROM gatekeeper WHERE assessments_enabled = 1;
+
+- name: macOS - Location Services enabled
+  platform: darwin
+  description: Checks per-host locationd preference for LocationServicesEnabled.
+  resolution: Enable Location Services in System Settings > Privacy & Security > Location Services.
+  query: |
+    SELECT 1
+    FROM file f
+    JOIN plist p ON p.path = f.path
+    WHERE f.path LIKE '/var/db/locationd/Library/Preferences/ByHost/com.apple.locationd.%.plist'
+      AND p.key = 'LocationServicesEnabled'
+      AND p.value IN ('1','true');
+
+- name: macOS - MDM enrolled
+  platform: darwin
+  description: Checks that the host is MDM enrolled.
+  resolution: Enroll the host in MDM via the enrollment profile or Fleet's onboarding flow.
+  query: |
+    SELECT 1 from mdm WHERE enrolled='true';
+
+- name: macOS - Operating system up to date
+  platform: darwin
+  description: Checks that macOS is at or above the minimum required version.
+  resolution: Update macOS via System Settings > General > Software Update.
+  query: |
+    SELECT 1 FROM os_version
+    WHERE (major * 1000000 + minor * 1000 + patch) >=
+      CASE major
+        WHEN 27 THEN 27002001  -- 27.2.1
+        WHEN 26 THEN 26007003  -- 26.7.3
+        WHEN 15 THEN 15008003  -- 15.8.3
+        ELSE 999999999  -- unsupported major -> fail
+      END;
+
+- name: macOS - Password required on wake, delay 5 seconds or less
+  platform: darwin
+  description: Checks that askForPassword is enabled with a delay of 5 seconds or less, with no conflicting overrides.
+  resolution: Push a configuration profile requiring a password on wake with askForPasswordDelay <= 5.
+  query: |
+    SELECT 1 WHERE
+      EXISTS (
+        SELECT 1 FROM managed_policies WHERE
+            domain='com.apple.screensaver' AND
+            name='askForPassword' AND
+            (value = 1 OR value = 'true') AND
+            username = ''
+        )
+      AND EXISTS (
+        SELECT 1 FROM managed_policies WHERE
+            domain='com.apple.screensaver' AND
+            name='askForPasswordDelay' AND
+            value <= 5 AND
+            username = ''
+        )
+      AND NOT EXISTS (
+        SELECT 1 FROM managed_policies WHERE
+            domain='com.apple.screensaver' AND
+            name='askForPassword' AND
+            (value != 1 AND value != 'true')
+        )
+      AND NOT EXISTS (
+        SELECT 1 FROM managed_policies WHERE
+            domain='com.apple.screensaver' AND
+            name='askForPasswordDelay' AND
+            value > 5
+        );
+
+- name: macOS - SSH private keys passphrase protected
+  platform: darwin
+  description: Fails if any user has an unencrypted (plain-text) SSH private key.
+  resolution: Encrypt the private key (ssh-keygen -p -f <keyfile>) to add a passphrase.
+  query: |
+    SELECT 1 WHERE NOT EXISTS (
+      SELECT 1
+      FROM users CROSS JOIN user_ssh_keys USING (uid)
+      WHERE encrypted = 0
+    );
+
+- name: macOS - System Integrity Protection enabled
+  platform: darwin
+  description: Checks that SIP is enabled.
+  resolution: Re-enable SIP by booting to Recovery and running csrutil enable.
+  query: |
+    SELECT 1 FROM sip_config WHERE config_flag = 'sip' AND enabled = 1;

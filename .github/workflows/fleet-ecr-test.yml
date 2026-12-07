@@ -1,0 +1,91 @@
+name: Fleet ECR test (build + push only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      fleet_tag:
+        description: "Fleet git tag to build (e.g. fleet-v4.94.0)"
+        required: true
+        default: fleet-v4.94.0
+
+concurrency:
+  group: fleet-ecr-test
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write          # needed for OIDC (AWS login without keys)
+
+env:
+  AWS_REGION: ap-south-1
+  ECR_REPOSITORY: fleet
+  CACHE_REPOSITORY: fleet-cache
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm     # GitHub-hosted ARM64 runner
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Check identity and set variables
+        env:
+          INPUT_TAG: ${{ github.event.inputs.fleet_tag }}
+        run: |
+          set -euo pipefail
+          [ "$(uname -m)" = "aarch64" ] || { echo "Not an ARM64 runner"; exit 1; }
+
+          aws sts get-caller-identity
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          REGISTRY="$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
+
+          FLEET_TAG="$INPUT_TAG"
+          [[ "$FLEET_TAG" =~ ^fleet-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Bad fleet_tag: $FLEET_TAG"; exit 1; }
+          TAG="${FLEET_TAG#fleet-}-$(git rev-parse --short=7 HEAD)"   # e.g. v4.94.0-abc1234
+
+          { echo "REGISTRY=$REGISTRY"; echo "FLEET_TAG=$FLEET_TAG"; echo "TAG=$TAG"; } >> "$GITHUB_ENV"
+          echo "Image: $REGISTRY/$ECR_REPOSITORY:$TAG"
+
+      - name: Login to Amazon ECR
+        run: aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
+
+      - name: Build and push Docker image (linux/arm64)
+        run: |
+          set -euo pipefail
+          if aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids imageTag="$TAG" >/dev/null 2>&1; then
+            echo "$TAG is already in ECR, skipping build."
+            exit 0
+          fi
+          docker buildx create --name fleet-builder --driver docker-container --use
+          docker buildx build \
+            --platform linux/arm64 \
+            --file build/Dockerfile.arm64 \
+            --build-arg FLEET_TAG="$FLEET_TAG" \
+            --tag "$REGISTRY/$ECR_REPOSITORY:$TAG" \
+            --cache-from "type=registry,ref=$REGISTRY/$CACHE_REPOSITORY:buildcache" \
+            --cache-to "type=registry,ref=$REGISTRY/$CACHE_REPOSITORY:buildcache,mode=max,image-manifest=true,oci-mediatypes=true" \
+            --provenance=false --sbom=false \
+            --push \
+            build/
+
+      - name: Show image digest
+        run: |
+          set -euo pipefail
+          DIGEST=$(aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids imageTag="$TAG" \
+                     --query 'imageDetails[0].imageDigest' --output text)
+          echo "Built: $REGISTRY/$ECR_REPOSITORY:$TAG"
+          echo "Pin:   $REGISTRY/$ECR_REPOSITORY@$DIGEST"
+          echo "### Image pushed" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`$REGISTRY/$ECR_REPOSITORY@$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Logout from Amazon ECR
+        if: always()
+        run: docker logout "$REGISTRY" || true

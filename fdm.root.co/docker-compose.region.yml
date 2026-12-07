@@ -1,0 +1,7 @@
+services:
+  fleet:
+    environment:
+      FLEET_VULNERABILITIES_DATABASES_PATH: /vulndb
+    volumes:
+      - ${STATE_DIR}/data/vulndb:/vulndb
+      - ${STATE_DIR}/data/logs:/logs

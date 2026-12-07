@@ -1,0 +1,67 @@
+- name: Windows - Antivirus healthy and up to date
+  platform: windows
+  description: Checks that Windows Security Center reports antivirus as good with current signatures.
+  resolution: Open Windows Security > Virus & threat protection and resolve the reported issue, or update AV signatures.
+  query: |
+    SELECT 1 from windows_security_center wsc
+    CROSS JOIN windows_security_products wsp
+    WHERE antivirus = 'Good' AND type = 'Antivirus' AND signatures_up_to_date=1;
+
+- name: Windows - Windows Update service not disabled
+  platform: windows
+  description: Checks that the wuauserv service is not set to DISABLED.
+  resolution: Set the Windows Update service (wuauserv) startup type to Manual or Automatic.
+  query: |
+    SELECT 1 FROM services
+    WHERE name = 'wuauserv' AND start_type != 'DISABLED';
+
+- name: Windows - Domain firewall profile enabled
+  platform: windows
+  description: Checks that the Windows Firewall Domain profile is enabled via registry.
+  resolution: Enable the firewall for the Domain profile (Control Panel > Windows Defender Firewall, or GPO).
+  query: |
+    SELECT 1
+    FROM registry
+    WHERE path = 'HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\DomainProfile\EnableFirewall'
+      AND CAST(data AS INTEGER) = 1;
+
+- name: Windows - Standard firewall profile enabled
+  platform: windows
+  description: Checks that the Windows Firewall Standard (Private) profile is enabled via registry.
+  resolution: Enable the firewall for the Private profile (Control Panel > Windows Defender Firewall, or GPO).
+  query: |
+    SELECT 1
+    FROM registry
+    WHERE path = 'HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\StandardProfile\EnableFirewall'
+      AND CAST(data AS INTEGER) = 1;
+
+- name: Windows - Public firewall profile enabled
+  platform: windows
+  description: Checks that the Windows Firewall Public profile is enabled via registry.
+  resolution: Enable the firewall for the Public profile (Control Panel > Windows Defender Firewall, or GPO).
+  query: |
+    SELECT 1
+    FROM registry
+    WHERE path = 'HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\PublicProfile\EnableFirewall'
+      AND CAST(data AS INTEGER) = 1;
+
+- name: Windows - BitLocker enabled on C:
+  platform: windows
+  description: Checks that BitLocker protection is on for the system drive.
+  resolution: Enable BitLocker on the C: drive (Control Panel > BitLocker Drive Encryption).
+  query: |
+    SELECT 1 FROM bitlocker_info WHERE drive_letter='C:' AND protection_status=1;
+
+- name: Windows - No unencrypted SSH private keys
+  platform: windows
+  description: Fails if any user's .ssh folder contains a plain-text private key file (id_rsa, id_ed25519, id_ecdsa).
+  resolution: Encrypt the private key with a passphrase (ssh-keygen -p -f <keyfile>).
+  query: |
+    SELECT 1
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM file
+        WHERE directory LIKE 'C:\Users\%\.ssh'
+          AND filename IN ('id_rsa', 'id_ed25519', 'id_ecdsa')
+          AND type = 'regular'
+    );

@@ -1,0 +1,53 @@
+services:
+  fleet:
+    # Pinned tag (never `latest`) — upgrades are a reviewable git change.
+    image: fleetdm/fleet:v4.89.2
+    container_name: fleet
+    restart: unless-stopped
+
+    # mysql/redis/auth/TLS/secrets all live in the mounted config file, not here.
+    command:
+      - /usr/bin/fleet
+      - serve
+      - -c
+      - /etc/fleet/fleet.config
+
+    # Non-secret only — secrets belong in fleet.config (this block is visible via `docker inspect`).
+    environment:
+      FLEET_VULNERABILITIES_DATABASES_PATH: /vulndb          # CVE feed cache (data/vulndb volume)
+      FLEET_OSQUERY_STATUS_LOG_PLUGIN: filesystem             # osquery status logs -> local file
+      FLEET_OSQUERY_RESULT_LOG_PLUGIN: filesystem             # osquery result logs -> local file
+      FLEET_FILESYSTEM_STATUS_LOG_FILE: /logs/osqueryd.status.log
+      FLEET_FILESYSTEM_RESULT_LOG_FILE: /logs/osqueryd.results.log
+
+    # Loopback only — a reverse proxy in front handles the public hostname.
+    ports:
+      - "127.0.0.1:9443:9443"
+
+    volumes:
+      - ./fleet.config:/etc/fleet/fleet.config:ro       # config + secrets, not in git
+      - ./certificates:/etc/fleet/certificates:ro       # TLS cert/key, not in git
+      - ./data/vulndb:/vulndb                           # persisted CVE db cache
+      - ./data/logs:/logs                               # osquery status/result logs
+
+    # Gates `up -d` healthy status; start_period allows 90s to boot.
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9443/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+
+    # Rotate at 50MB x 3 files (150MB cap) instead of growing unbounded.
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
+
+    # Caps so Fleet can't OOM the host; raise if it gets OOM-killed under load.
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 2g

@@ -1,0 +1,99 @@
+- name: Linux - No insecure ports open (Telnet/FTP)
+  platform: linux
+  description: Checks that Telnet (23) and unencrypted FTP (21) are not listening.
+  resolution: Disable and stop the telnet and ftp services (e.g. systemctl disable --now telnetd vsftpd).
+  query: |
+    SELECT 1
+    WHERE NOT EXISTS (
+      SELECT 1
+      FROM listening_ports
+      WHERE port IN (21, 23)
+    );
+
+- name: Linux - Automatic unattended upgrades active
+  platform: linux
+  description: Checks that the unattended-upgrades service is active.
+  resolution: Install and enable unattended-upgrades (apt install unattended-upgrades; systemctl enable --now unattended-upgrades).
+  query: |
+    SELECT 1
+    FROM systemd_units
+    WHERE id = 'unattended-upgrades.service'
+      AND active_state = 'active';
+
+- name: Linux - ClamAV antivirus daemon active
+  platform: linux
+  description: Checks that the ClamAV daemon is running.
+  resolution: Install ClamAV and enable the daemon (apt install clamav-daemon; systemctl enable --now clamav-daemon).
+  query: |
+    SELECT 1
+    FROM systemd_units
+    WHERE id = 'clamav-daemon.service'
+      AND active_state = 'active';
+
+- name: Linux - SSH root login disabled
+  platform: linux
+  description: Checks that PermitRootLogin no is set in sshd_config or a drop-in.
+  resolution: Set "PermitRootLogin no" in /etc/ssh/sshd_config or a sshd_config.d/*.conf drop-in, then restart sshd.
+  query: |
+    SELECT 1
+    FROM file_lines
+    WHERE (path = '/etc/ssh/sshd_config' OR path LIKE '/etc/ssh/sshd_config.d/%.conf')
+      AND line NOT LIKE '#%'
+      AND (
+        LOWER(line) LIKE '%permitrootlogin no%'
+      );
+
+- name: Linux - Full disk encryption active (LUKS)
+  platform: linux
+  description: Checks that the root filesystem is on a LUKS-mapped device.
+  resolution: Enable LUKS full disk encryption on the root volume during OS installation or via a supported re-encryption tool.
+  query: |
+    SELECT 1
+    FROM mounts
+    WHERE path = '/' AND device LIKE '/dev/mapper/%';
+
+- name: Linux - No empty password accounts
+  platform: linux
+  description: Checks that no local account has an empty or missing password hash.
+  resolution: Set a password or lock the account (passwd -l <user>) for any account with an empty password field.
+  query: |
+    SELECT 1
+    WHERE NOT EXISTS (
+      SELECT 1
+      FROM shadow
+      WHERE LOWER(password_status) IN ('np', 'empty', 'none', '')
+         OR password_status IS NULL
+    );
+
+- name: Linux - Time synchronization daemon active
+  platform: linux
+  description: Checks that systemd-timesyncd, chrony, or ntp is active.
+  resolution: Enable a time sync service (systemctl enable --now systemd-timesyncd, or chrony, or ntp).
+  query: |
+    SELECT 1
+    FROM systemd_units
+    WHERE id IN ('systemd-timesyncd.service', 'chrony.service', 'ntp.service')
+      AND active_state = 'active';
+
+- name: Linux - SSH private keys passphrase protected
+  platform: linux
+  description: Fails if any user has an unencrypted (plain-text) SSH private key.
+  resolution: Encrypt the private key (ssh-keygen -p -f <keyfile>) to add a passphrase.
+  query: |
+    SELECT 1
+    WHERE NOT EXISTS (
+      SELECT 1
+      FROM users
+      JOIN user_ssh_keys USING (uid)
+      WHERE encrypted = '0'
+    );
+
+- name: Linux - UFW firewall active
+  platform: linux
+  description: Checks that the Uncomplicated Firewall service is active.
+  resolution: Enable UFW (ufw enable; systemctl enable --now ufw).
+  query: |
+    SELECT 1
+    FROM systemd_units
+    WHERE id = 'ufw.service'
+      AND active_state = 'active';
