@@ -35,6 +35,7 @@ ARG FLEET_VERSION=${FLEET_TAG}
 LABEL org.opencontainers.image.title="fleet" \
       org.opencontainers.image.version="${FLEET_VERSION}" \
       org.opencontainers.image.vendor="Fleet Device Management Inc." \
+      org.opencontainers.image.environment="Testing"\
       org.opencontainers.image.source="https://github.com/fleetdm/fleet" \
       org.opencontainers.image.documentation="https://fleetdm.com/docs" \
       org.opencontainers.image.description="Self-Built ARM64 Image of the Fleet server" \
