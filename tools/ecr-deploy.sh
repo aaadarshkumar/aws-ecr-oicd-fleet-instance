@@ -23,8 +23,8 @@ for arg in "$@"; do
 done
 
 case "$region" in
-  fdm.rubico.dev)   envfile="$region/.env.india" ;;
-  fdmus.rubico.dev) envfile="$region/.env.us" ;;
+  fdm.root.co)   envfile="$region/.env.india" ;;
+  fdmus.root.cp) envfile="$region/.env.us" ;;
   *) echo "unknown region: $region" >&2; exit 2 ;;
 esac
 [ -f "$envfile" ] || { echo "missing $envfile" >&2; exit 1; }
